@@ -549,6 +549,7 @@ class GraphVisualization {
 
         this.highlightedNodeId = null;
         this.focusedNodeId = null;
+        this.draggedNodeId = null;
         this.simulation = null;
 
         this.linkSelection = null;
@@ -573,6 +574,7 @@ class GraphVisualization {
                 subcategoryFilter: "",
                 searchQuery: "",
                 hideEmptyNodes: true,
+                graphDistanceMultiplier: 1,
             },
         };
 
@@ -582,6 +584,8 @@ class GraphVisualization {
             labelMinOutgoing: null,
             nodeMinOutgoing: null,
             nodeMinSize: null,
+            graphDistance: null,
+            graphDistanceValue: null,
             languageFilter: null,
             categoryFilter: null,
             subcategoryFilter: null,
@@ -644,6 +648,8 @@ class GraphVisualization {
         this.controls.labelMinOutgoing = document.getElementById("labelMinOutgoing");
         this.controls.nodeMinOutgoing = document.getElementById("nodeMinOutgoing");
         this.controls.nodeMinSize = document.getElementById("nodeMinSize");
+        this.controls.graphDistance = document.getElementById("graphDistance");
+        this.controls.graphDistanceValue = document.getElementById("graphDistanceValue");
         this.controls.languageFilter = document.getElementById("languageFilter");
         this.controls.categoryFilter = document.getElementById("categoryFilter");
         this.controls.subcategoryFilter = document.getElementById("subcategoryFilter");
@@ -653,6 +659,15 @@ class GraphVisualization {
         this.controls.subdomainTitle = document.getElementById("subdomainTitle");
         this.controls.subdomainClose = document.getElementById("subdomainClose");
         this.controls.highlightSubdomainNodes = document.getElementById("highlightSubdomainNodes");
+
+        const initialGraphDistance = Number(this.controls.graphDistance?.value);
+        if (Number.isFinite(initialGraphDistance)) {
+            this.state.settings.graphDistanceMultiplier = initialGraphDistance;
+            if (this.controls.graphDistanceValue) {
+                this.controls.graphDistanceValue.value = `${initialGraphDistance.toFixed(1)}×`;
+                this.controls.graphDistanceValue.textContent = this.controls.graphDistanceValue.value;
+            }
+        }
 
         this.controls.subdomainClose?.addEventListener("click", () => {
             this.exitSubdomainMode();
@@ -682,6 +697,20 @@ class GraphVisualization {
         this.controls.nodeMinSize?.addEventListener("change", () => {
             this.state.settings.nodeMinSize = this.toInt(this.controls.nodeMinSize.value, 1);
             this.applyFiltersAndRender();
+        });
+
+        this.controls.graphDistance?.addEventListener("input", () => {
+            const multiplier = Number(this.controls.graphDistance.value);
+            this.state.settings.graphDistanceMultiplier = Number.isFinite(multiplier) ? multiplier : 1;
+            if (this.controls.graphDistanceValue) {
+                this.controls.graphDistanceValue.value = `${this.state.settings.graphDistanceMultiplier.toFixed(1)}×`;
+                this.controls.graphDistanceValue.textContent = this.controls.graphDistanceValue.value;
+            }
+            const linkForce = this.simulation?.force("link");
+            if (linkForce) {
+                linkForce.distance(linkForce.distance());
+                this.simulation.alpha(0.35).restart();
+            }
         });
 
         const updateFilters = () => {
@@ -1188,6 +1217,7 @@ createScales() {
 
         this.render();
         this.createSimulation();
+        this.nodeSelection.call(this.drag(this.simulation));
         this.attachTickHandler();
 
         if (previouslyHighlightedId) {
@@ -1239,14 +1269,18 @@ this.simulation = d3
             .forceLink(this.visibleLinks)
             .id((d) => d.id)
             .distance((d) => {
+                const distanceMultiplier = this.state.settings.graphDistanceMultiplier;
                 if (isDetail) {
-                    return d.source.id === this.state.detailRootId || d.target.id === this.state.detailRootId
+                    return (d.source.id === this.state.detailRootId || d.target.id === this.state.detailRootId
                         ? linkDistance
-                        : linkDistance * 1.5;
+                        : linkDistance * 1.5) * distanceMultiplier;
                 }
-                return 50 + this.radiusScale(d.source.size);
+                return (50 + this.radiusScale(d.source.size)) * distanceMultiplier;
             })
             .strength((d) => {
+                if (this.draggedNodeId === d.source.id || this.draggedNodeId === d.target.id) {
+                    return 3.0;
+                }
                 if (isDetail) {
                     return d.source.id === this.state.detailRootId || d.target.id === this.state.detailRootId
                         ? 1
@@ -1349,8 +1383,12 @@ this.simulation = d3
             event.stopPropagation();
             event.preventDefault();
 
-            const subCount = Array.isArray(clickedNode.subdomains) ? clickedNode.subdomains.length : 0;
+            if (this.state.detailRootId === clickedNode.id) {
+                this.exitSubdomainMode();
+                return;
+            }
 
+            const subCount = Array.isArray(clickedNode.subdomains) ? clickedNode.subdomains.length : 0;
             if (subCount > 0) {
                 this.tooltip.style("opacity", 0);
                 this.enterDetailView(clickedNode.id);
@@ -1566,6 +1604,14 @@ this.simulation = d3
     }
 
     /**
+     * Recalculates link strengths after the active dragged node changes.
+     */
+    refreshLinkStrengths() {
+        const linkForce = this.simulation?.force("link");
+        if (linkForce) linkForce.strength(linkForce.strength());
+    }
+
+    /**
      * Creates a D3 drag behavior for force-simulated nodes.
      *
      * @param {d3.Simulation} simulation - Active force simulation.
@@ -1575,6 +1621,8 @@ this.simulation = d3
         return d3
             .drag()
             .on("start", (event, d) => {
+                this.draggedNodeId = d.id;
+                this.refreshLinkStrengths();
                 if (!event.active) simulation.alphaTarget(0.3).restart();
                 d.fx = d.x;
                 d.fy = d.y;
@@ -1584,6 +1632,8 @@ this.simulation = d3
                 d.fy = event.y;
             })
             .on("end", (event, d) => {
+                this.draggedNodeId = null;
+                this.refreshLinkStrengths();
                 if (!event.active) simulation.alphaTarget(0);
                 d.fx = null;
                 d.fy = null;
